@@ -119,22 +119,26 @@ export async function fetchOpenPullRequests(token, fullName) {
   if (!parts) return []
   const data = await graphql(token, OPEN_PULLS_QUERY, parts)
   const nodes = data?.repository?.pullRequests?.nodes
-  return (Array.isArray(nodes) ? nodes : []).filter(Boolean).map(pr => ({
+  if (!Array.isArray(nodes)) throw new Error('GitHub did not return a pull request list.')
+  return nodes.filter(Boolean).map(pr => ({
     ...pr,
     repository: data?.repository?.nameWithOwner || fullName,
   }))
 }
 
+const REPOSITORY_BATCH_SIZE = 6
+
 export async function fetchAllOpenPullRequests(token, repositories) {
-  const settled = await Promise.allSettled(
-    repositories.map(repo => fetchOpenPullRequests(token, repo)),
-  )
   const rows = []
   const errors = []
-  settled.forEach((result, index) => {
-    if (result.status === 'fulfilled') rows.push(...result.value)
-    else errors.push(`${repositories[index]}: ${result.reason?.message || 'failed'}`)
-  })
+  for (let i = 0; i < repositories.length; i += REPOSITORY_BATCH_SIZE) {
+    const batch = repositories.slice(i, i + REPOSITORY_BATCH_SIZE)
+    const settled = await Promise.allSettled(batch.map(repo => fetchOpenPullRequests(token, repo)))
+    settled.forEach((result, index) => {
+      if (result.status === 'fulfilled') rows.push(...result.value)
+      else errors.push(`${batch[index]}: ${result.reason?.message || 'failed'}`)
+    })
+  }
   return { rows, errors }
 }
 
