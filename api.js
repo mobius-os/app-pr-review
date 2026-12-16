@@ -126,18 +126,29 @@ export async function fetchOpenPullRequests(token, fullName) {
   }))
 }
 
-const REPOSITORY_BATCH_SIZE = 6
+const REPOSITORY_READ_LIMIT = 6
 
-export async function fetchAllOpenPullRequests(token, repositories) {
+// Each free read slot starts the next repository, so one slow repository never
+// holds back the rest. A superseded refresh (isCurrent() false) starts no more.
+export async function fetchAllOpenPullRequests(token, repositories, { isCurrent = () => true } = {}) {
+  const settled = new Array(repositories.length)
+  let next = 0
+  const worker = async () => {
+    while (next < repositories.length && isCurrent()) {
+      const index = next++
+      try {
+        settled[index] = { rows: await fetchOpenPullRequests(token, repositories[index]) }
+      } catch (error) {
+        settled[index] = { error: { repository: repositories[index], message: error?.message || 'failed' } }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(REPOSITORY_READ_LIMIT, repositories.length) }, worker))
   const rows = []
   const errors = []
-  for (let i = 0; i < repositories.length; i += REPOSITORY_BATCH_SIZE) {
-    const batch = repositories.slice(i, i + REPOSITORY_BATCH_SIZE)
-    const settled = await Promise.allSettled(batch.map(repo => fetchOpenPullRequests(token, repo)))
-    settled.forEach((result, index) => {
-      if (result.status === 'fulfilled') rows.push(...result.value)
-      else errors.push(`${batch[index]}: ${result.reason?.message || 'failed'}`)
-    })
+  for (const result of settled) {
+    if (result?.error) errors.push(result.error)
+    else if (result) rows.push(...result.rows)
   }
   return { rows, errors }
 }
