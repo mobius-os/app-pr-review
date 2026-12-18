@@ -119,22 +119,37 @@ export async function fetchOpenPullRequests(token, fullName) {
   if (!parts) return []
   const data = await graphql(token, OPEN_PULLS_QUERY, parts)
   const nodes = data?.repository?.pullRequests?.nodes
-  return (Array.isArray(nodes) ? nodes : []).filter(Boolean).map(pr => ({
+  if (!Array.isArray(nodes)) throw new Error('GitHub did not return a pull request list.')
+  return nodes.filter(Boolean).map(pr => ({
     ...pr,
     repository: data?.repository?.nameWithOwner || fullName,
   }))
 }
 
-export async function fetchAllOpenPullRequests(token, repositories) {
-  const settled = await Promise.allSettled(
-    repositories.map(repo => fetchOpenPullRequests(token, repo)),
-  )
+const REPOSITORY_READ_LIMIT = 6
+
+// Each free read slot starts the next repository, so one slow repository never
+// holds back the rest. A superseded refresh (isCurrent() false) starts no more.
+export async function fetchAllOpenPullRequests(token, repositories, { isCurrent = () => true } = {}) {
+  const settled = new Array(repositories.length)
+  let next = 0
+  const worker = async () => {
+    while (next < repositories.length && isCurrent()) {
+      const index = next++
+      try {
+        settled[index] = { rows: await fetchOpenPullRequests(token, repositories[index]) }
+      } catch (error) {
+        settled[index] = { error: { repository: repositories[index], message: error?.message || 'failed' } }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(REPOSITORY_READ_LIMIT, repositories.length) }, worker))
   const rows = []
   const errors = []
-  settled.forEach((result, index) => {
-    if (result.status === 'fulfilled') rows.push(...result.value)
-    else errors.push(`${repositories[index]}: ${result.reason?.message || 'failed'}`)
-  })
+  for (const result of settled) {
+    if (result?.error) errors.push(result.error)
+    else if (result) rows.push(...result.rows)
+  }
   return { rows, errors }
 }
 

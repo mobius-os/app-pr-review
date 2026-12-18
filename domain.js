@@ -136,6 +136,16 @@ export function sortPullRequests(rows) {
   ))
 }
 
+// A failed live read keeps that repository's last-known pull requests, marked
+// stale as the background snapshot marks them, instead of showing it as empty.
+export function mergeLivePullRequests(previous, rows, errors) {
+  const failed = new Set(errors.map(error => String(error.repository).toLowerCase()))
+  const lastKnown = previous
+    .filter(pr => failed.has(String(pr.repository || '').toLowerCase()))
+    .map(pr => ({ ...pr, snapshotStale: true }))
+  return sortPullRequests([...rows, ...lastKnown])
+}
+
 export function dailyEventCount(ledger, kind, now = new Date()) {
   const day = now.toISOString().slice(0, 10)
   const kinds = new Set(Array.isArray(kind) ? kind : [kind])

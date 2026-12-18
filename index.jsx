@@ -12,7 +12,7 @@ import {
   automationStateLabel, countOpenPullRequestsWithFindings,
   dailyEventCount, effectiveGuide, formatRelativeTime, grantConfigurationMatchesSettings,
   grantMatchesSettings, guidanceConfigHash, normalizeSettings,
-  inboxReviewGroup, reviewEffortsForModel,
+  inboxReviewGroup, mergeLivePullRequests, reviewEffortsForModel,
   reviewerCommentPayload, reviewSendReadiness, riskForPullRequest,
   sortPullRequests, validRepoName,
 } from './domain.js'
@@ -157,7 +157,7 @@ function ReviewGroup({ group, children }) {
   </details>
 }
 
-function InboxView({ settings, pulls, ledger, loading, errors, onChooseRepos, publicPosts, onSendReview, onRetryReview, sendStates }) {
+function InboxView({ settings, pulls, ledger, loading, errors, unverified, onChooseRepos, publicPosts, onSendReview, onRetryReview, sendStates }) {
   const visiblePulls = useMemo(
     () => pulls.filter(pr => settings.selectedRepos.includes(pr.repository)),
     [pulls, settings.selectedRepos],
@@ -192,7 +192,9 @@ function InboxView({ settings, pulls, ledger, loading, errors, onChooseRepos, pu
         : settings.selectedRepos.length === 0
           ? <Empty icon={GitPullRequest} title="Choose repositories to watch" copy="Nothing is enabled automatically. Pick the exact repositories Reviewer should own." action={<button className="rv-btn primary" onClick={onChooseRepos}>Choose repositories</button>} />
           : visiblePulls.length === 0
-            ? <Empty icon={Check} title="The inbox is clear" copy="There are no open pull requests in the selected repositories right now." />
+            ? unverified
+              ? <Empty icon={AlertTriangle} title="Some repositories were not checked" copy="Reviewer found no open pull requests in the repositories it could read. Refresh to check the others again." />
+              : <Empty icon={Check} title="The inbox is clear" copy="There are no open pull requests in the selected repositories right now." />
             : <div className="rv-inbox-groups">{reviewGroups.map(group => <ReviewGroup key={group.id} group={group}>
               {group.items.map(({ pr, review }) => <PullRequestCard key={`${pr.repository}:${pr.id}`} pr={pr} review={review} groupId={group.id} publicPost={review?.identity ? publicPosts[review.identity] : null} onSendReview={onSendReview} onRetryReview={onRetryReview} retryDisabled={settings.automation.paused} sendState={review?.identity ? sendStates[review.identity] : null} />)}
             </ReviewGroup>)}</div>}
@@ -440,6 +442,7 @@ export default function App({ appId, token }) {
   const [detectedRepos, setDetectedRepos] = useState([])
   const [pulls, setPulls] = useState([])
   const [discoveryErrors, setDiscoveryErrors] = useState([])
+  const [pullErrors, setPullErrors] = useState([])
   const [snapshotRefreshedAt, setSnapshotRefreshedAt] = useState('')
   const [ledger, setLedger] = useState({ schema: 1, pulls: {}, events: [] })
   const [grant, setGrant] = useState(null)
@@ -496,12 +499,15 @@ export default function App({ appId, token }) {
     const revision = ++pullRefreshRevision.current
     if (!selectedRepos.length) {
       setPulls([])
+      setPullErrors([])
       return
     }
-    const open = await fetchAllOpenPullRequests(token, selectedRepos)
+    const open = await fetchAllOpenPullRequests(token, selectedRepos, {
+      isCurrent: () => revision === pullRefreshRevision.current,
+    })
     if (revision !== pullRefreshRevision.current) return
-    setPulls(sortPullRequests(open.rows))
-    if (open.errors.length) setMessage(open.errors.join(' · '))
+    setPulls(previous => mergeLivePullRequests(previous, open.rows, open.errors))
+    setPullErrors(open.errors)
   }, [token])
 
   const updateSettings = useCallback(next => {
@@ -538,7 +544,7 @@ export default function App({ appId, token }) {
   }, [token])
 
   const refresh = useCallback(async () => {
-    setLoading(true); setMessage(''); setGrantStatus('loading')
+    setLoading(true); setMessage(''); setPullErrors([]); setGrantStatus('loading')
     void refreshProviderMetadata()
     const [snapshot, savedLedger] = await Promise.all([loadDiscovery(), loadReviewLedger()])
     setLedger(savedLedger)
@@ -701,16 +707,17 @@ export default function App({ appId, token }) {
   }, [appId, token])
 
   const active = TABS.find(item => item.id === tab) || TABS[0]
+  const attention = [message, ...pullErrors.map(item => `${item.repository}: ${item.message}`)].filter(Boolean).join(' · ')
   return <div className="rv-root"><style>{CSS}</style><main className="rv-shell">
     <header className="rv-header">
       <div className="rv-brand"><div className="rv-mark"><ShieldCheck size={22} /></div><div><div className="rv-title">Reviewer</div><div className="rv-subtitle">Constructive QA for every pull request revision</div></div></div>
       <div className="rv-actions"><span className="rv-pill"><span className={`rv-dot ${status?.connected ? 'good' : ''}`} />{status?.connected ? status.snapshot ? `GitHub · snapshot ${formatRelativeTime(snapshotRefreshedAt)}` : `GitHub · ${status.login || 'connected'}` : status ? 'GitHub not connected' : 'GitHub check unavailable'}</span><button className="rv-icon-btn" aria-label="Refresh Reviewer" onClick={refresh} disabled={loading}><RefreshCw size={18} /></button></div>
     </header>
     <nav className="rv-tabs" aria-label="Reviewer sections">{TABS.map(item => { const Icon = item.icon; return <button key={item.id} className={`rv-tab ${tab === item.id ? 'active' : ''}`} onClick={() => setTab(item.id)}><span className="rv-inline"><Icon size={16} />{item.label}</span></button> })}</nav>
-    {message && <section className="rv-card rv-alert" style={{marginBottom:16}}><AlertTriangle size={19} /><div><strong>Refresh needs attention</strong><p className="rv-copy">{message}</p></div></section>}
+    {attention && <section className="rv-card rv-alert" style={{marginBottom:16}}><AlertTriangle size={19} /><div><strong>Refresh needs attention</strong><p className="rv-copy">{attention}</p></div></section>}
     {status && !status.connected && !loading
       ? <Empty icon={GitPullRequest} title="Connect GitHub to begin" copy="Reviewer uses your existing Möbius GitHub connection and never exposes its credential to the app." />
-      : active.id === 'inbox' ? <InboxView settings={settings} pulls={pulls} ledger={ledger} loading={loading} errors={discoveryErrors.map(item => `${item.repository}: ${item.message}`)} onChooseRepos={() => setTab('repos')} publicPosts={publicPosts} onSendReview={sendReview} onRetryReview={retryReview} sendStates={sendStates} />
+      : active.id === 'inbox' ? <InboxView settings={settings} pulls={pulls} ledger={ledger} loading={loading} errors={discoveryErrors.map(item => `${item.repository}: ${item.message}`)} unverified={pullErrors.length > 0 || discoveryErrors.length > 0} onChooseRepos={() => setTab('repos')} publicPosts={publicPosts} onSendReview={sendReview} onRetryReview={retryReview} sendStates={sendStates} />
         : active.id === 'repos' ? <RepositoriesView repositories={repositories} detectedRepos={detectedRepos} settings={settings} onSettings={updateSettings} loading={loading} />
           : active.id === 'guidance' ? <GuidanceView settings={settings} onSettings={updateSettings} saveState={saveState} />
             : <AutomationView settings={settings} onSettings={updateSettings} grant={grant} grantStatus={grantStatus} grantMatches={grantMatches} grantState={grantState} onPosting={changePosting} ledger={ledger} providerModels={providerModels} providerStatuses={providerStatuses} providerModelsState={providerModelsState} providerStatusState={providerStatusState} />}

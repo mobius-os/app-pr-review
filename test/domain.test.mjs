@@ -8,7 +8,7 @@ if (!globalThis.crypto) globalThis.crypto = webcrypto
 const {
   automationStateLabel, countOpenPullRequestsWithFindings, dailyEventCount,
   grantConfigurationMatchesSettings, grantMatchesSettings, guidanceConfigHash,
-  inboxReviewGroup, normalizeSettings,
+  inboxReviewGroup, mergeLivePullRequests, normalizeSettings,
   reviewEffortsForModel, reviewerCommentPayload, reviewSendReadiness,
 } = await import('../domain.js')
 
@@ -185,4 +185,19 @@ test('manual send is ready only for the current complete private revision', () =
     { code: 'posted', ready: false, url: 'https://github.test/review/1' },
   )
   assert.equal(reviewSendReadiness(pr, review, { status: 'uncertain' }).code, 'uncertain')
+})
+
+test('a failed live read keeps the repository last-known pull requests marked stale', () => {
+  const previous = [
+    { repository: 'sample/down', number: 1, updatedAt: '2026-01-01T00:00:00Z' },
+    { repository: 'sample/up', number: 2, updatedAt: '2026-01-02T00:00:00Z' },
+    { repository: 'sample/removed', number: 3, updatedAt: '2026-01-03T00:00:00Z' },
+  ]
+  const live = [{ repository: 'sample/up', number: 4, updatedAt: '2026-01-04T00:00:00Z' }]
+  const merged = mergeLivePullRequests(previous, live, [{ repository: 'Sample/Down', message: 'unavailable' }])
+  assert.deepEqual(merged.map(pr => [pr.repository, pr.number, Boolean(pr.snapshotStale)]), [
+    ['sample/up', 4, false],
+    ['sample/down', 1, true],
+  ])
+  assert.deepEqual(mergeLivePullRequests(previous, [], []), [])
 })
