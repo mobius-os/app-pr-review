@@ -27,11 +27,19 @@ export async function loadSettings() {
   return normalizeSettings(DEFAULT_SETTINGS)
 }
 
+// Legacy set() can resolve as synced even after a permanent refusal.
+// A queued durable write is valid, but a rejection must reach the caller.
+function writeJSON(api, path, value) {
+  return typeof api.durableWrite === 'function'
+    ? api.durableWrite(path, value, { kind: 'json' })
+    : api.set(path, value)
+}
+
 export async function saveSettings(value) {
   const next = normalizeSettings(value)
   const api = store()
   if (!api) throw new Error('Reviewer storage is unavailable.')
-  await api.set(SETTINGS_KEY, next)
+  await writeJSON(api, SETTINGS_KEY, next)
   return next
 }
 
@@ -84,7 +92,7 @@ export async function requestReviewRetry(review) {
   const api = store()
   if (!api) throw new Error('Reviewer storage is unavailable.')
   const key = reviewRetryKey(review)
-  await api.set(key, {
+  await writeJSON(api, key, {
     schema: 1,
     identity: String(review.identity).toLowerCase(),
     repository: String(review.repository || ''),

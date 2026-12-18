@@ -79,3 +79,39 @@ test('manual retry is a durable one-shot command bound to the failed review', as
 test('manual retry refuses an unbound storage path', () => {
   assert.throws(() => reviewRetryKey({ identity: '../ledger' }), /valid retry identity/)
 })
+
+test('a refused settings edit is not reported as saved and the next edit still runs', async () => {
+  let calls = 0
+  globalThis.window = { mobius: { storage: {
+    async set() { return { synced: true } },
+    async durableWrite(path, value) {
+      assert.equal(path, 'settings.json')
+      if (++calls === 1) throw new Error('write refused')
+      assert.deepEqual(value.selectedRepos, ['sample/project'])
+      return { durability: 'queued' }
+    },
+  } } }
+  const write = createSettingsWriter()
+  const earlier = write({ selectedRepos: [] })
+  const later = write({ selectedRepos: ['sample/project'] })
+  await assert.rejects(earlier, { message: 'write refused', current: false })
+  const { current, saved } = await later
+  assert.equal(current, true)
+  assert.deepEqual(saved.selectedRepos, ['sample/project'])
+  assert.equal(calls, 2)
+})
+
+test('a rejected retry command does not return a key or retry via the legacy writer', async () => {
+  let legacyWrites = 0
+  const review = { identity: 'b'.repeat(64), number: 12, repository: 'sample/project' }
+  globalThis.window = { mobius: { storage: {
+    async set() { legacyWrites++; return { synced: true } },
+    async durableWrite(path, value) {
+      assert.equal(path, reviewRetryKey(review))
+      assert.equal(value.identity, review.identity)
+      throw new Error('retry refused')
+    },
+  } } }
+  await assert.rejects(requestReviewRetry(review), /retry refused/)
+  assert.equal(legacyWrites, 0)
+})
